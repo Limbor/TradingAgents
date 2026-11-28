@@ -471,3 +471,37 @@ test("server-side paper review lock appears without local browser state", async 
   await expect.poll(() => reviewAcks).toBe(1);
   await expect(page.getByRole("button", { name: "推进模拟盘" })).toBeEnabled();
 });
+
+for (const resolved of ["completed", "reviewed"] as const) {
+  test(`resolved ${resolved} receipt does not resurrect an old local paper failure`, async ({ page }) => {
+    const sessionId = "paper:resolved";
+    await page.addInitScript(({ sessionId }) => {
+      localStorage.setItem(`paper-advance-job:${sessionId}`, "old-failed-job");
+      localStorage.setItem(`paper-advance-request:${sessionId}`, "old-request");
+    }, { sessionId });
+    let oldJobReads = 0;
+    await page.route("**/api/v1/**", async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const session = { session_id: sessionId, mode: "paper", strategy: "demo", config_name: "",
+        initial_cash: 100000, last_date: "2026-11-26", params: {} };
+      let body: unknown = {};
+      if (path === "/api/v1/paper/sessions") body = [session];
+      else if (path.endsWith("/status")) body = { session, state_fingerprint: "a".repeat(64),
+        snapshot: { as_of_date: "2026-11-26", equity: 100000, cash: 100000, positions: {} }, trades_count: 0,
+        advance_operation: { job_id: "new-successful-job", state: "completed", target_date: "2026-11-26" } };
+      else if (path.endsWith("/equity")) body = { daily_records: [], benchmark_curve: [] };
+      else if (path.endsWith("/trades")) body = [];
+      else if (path.endsWith("/next-plan")) body = { signal_date: "2026-11-26", items: [] };
+      else if (path.includes("/advance-requests/")) body = { session_id: sessionId, job_id: "old-failed-job", state: resolved };
+      else if (path.includes("/jobs/")) { oldJobReads += 1; body = { state: "error", message: "old error" }; }
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    });
+    await mockAgentTasks(page, "读取账本");
+    await page.goto(`/paper?session=${encodeURIComponent(sessionId)}`);
+    await expect.poll(() => page.evaluate((id) => localStorage.getItem(`paper-advance-job:${id}`), sessionId)).toBeNull();
+    await page.getByLabel("推进至交易日").fill("2026-11-27");
+    await expect(page.getByRole("button", { name: "推进模拟盘", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "核对账本后解除锁定" })).toHaveCount(0);
+    expect(oldJobReads).toBe(0);
+  });
+}

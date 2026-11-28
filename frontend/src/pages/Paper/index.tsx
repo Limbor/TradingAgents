@@ -83,7 +83,7 @@ export default function Paper() {
     window.localStorage.removeItem(`paper-advance-request:${id}`);
     setJob(null);
     setError((previous) => previous.startsWith("账本无法复读") ? "" : previous);
-  }, [id, job, serverOperation]);
+  }, [id, job, serverOperation, client]);
   const curve = useQuery({ queryKey: [...queryKeys.paperSession(id), "equity"], queryFn: () => getPaperCurve(id), enabled: !!id, retry: false });
   const trades = useQuery({ queryKey: [...queryKeys.paperSession(id), "trades"], queryFn: () => getPaperTrades(id), enabled: !!id, retry: false });
   const plan = useQuery({ queryKey: [...queryKeys.paperSession(id), "plan"], queryFn: () => getPaperPlan(id), enabled: !!id, retry: false });
@@ -106,6 +106,18 @@ export default function Paper() {
     if (requestId) {
       void getPaperAdvanceReceipt(id, requestId).then((receipt) => {
         if (cancelled) return;
+        // The durable receipt is authoritative after a restart or a review
+        // from another client. Do not resurrect an already-resolved failure.
+        if (receipt.state === "completed" || receipt.state === "reviewed") {
+          window.localStorage.removeItem(key);
+          window.sessionStorage.removeItem(key);
+          window.localStorage.removeItem(`paper-advance-request:${id}`);
+          setBusy(false);
+          setError("");
+          void client.invalidateQueries({ queryKey: queryKeys.paperSessions() });
+          void client.invalidateQueries({ queryKey: queryKeys.paperSession(id) });
+          return;
+        }
         window.localStorage.setItem(key, receipt.job_id);
         const pending = receipt.state === "queued" || receipt.state === "running";
         setJob({ job_id: receipt.job_id, sessionId: id, state: pending ? "queued" : "error",
@@ -133,7 +145,7 @@ export default function Paper() {
       setBusy(!needsReview);
     }
     return () => { cancelled = true; };
-  }, [id, job, serverOperation]);
+  }, [id, job, serverOperation, client]);
 
   useEffect(() => {
     if (!job || (job.state !== "queued" && job.state !== "running")) return;
